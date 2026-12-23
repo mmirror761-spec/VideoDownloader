@@ -191,13 +191,14 @@ public class MainActivity extends Activity {
     }
 
     private void saveToDownloads(File source, String title) throws Exception {
-        String safeName = title.replaceAll("[\\\\/:*?\\"<>|]", "_").trim();
+        String safeName = title.replaceAll("[\\\\/:*?<>|]", "_").trim();
         if (safeName.isEmpty()) safeName = "video";
-        String displayName = safeName + (safeName.toLowerCase().endsWith(".mp4") ? "" : ".mp4");
+        String extension = source.getName().contains(".") ? source.getName().substring(source.getName().lastIndexOf(".")) : ".mp4";
+        String displayName = safeName + extension;
 
         ContentValues values = new ContentValues();
         values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
-        values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+        values.put(MediaStore.MediaColumns.MIME_TYPE, extension.equalsIgnoreCase(".webm") ? "video/webm" : "video/mp4");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
             values.put(MediaStore.MediaColumns.IS_PENDING, 1);
