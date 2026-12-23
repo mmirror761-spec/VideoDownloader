@@ -1,8 +1,6 @@
 import json
 import os
-import re
-from urllib.parse import urlparse, urlunparse
-from urllib.request import Request, urlopen
+from urllib.parse import urlparse
 
 from yt_dlp import YoutubeDL
 
@@ -19,34 +17,35 @@ OTHER_SUPPORTED_HOSTS = {
 SUPPORTED_HOSTS = SNAPCHAT_HOSTS | OTHER_SUPPORTED_HOSTS
 
 
-def _resolve_snapchat_url(url):
-    """Follow public Snapchat share redirects, then normalize Spotlight profile URLs."""
-    request = Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36"},
-    )
-    with urlopen(request, timeout=20) as response:
-        final_url = response.geturl()
+def _validate_snapchat_link(url):
+    parsed = urlparse(url)
+    path = parsed.path or "/"
 
-    parsed = urlparse(final_url)
-    host = (parsed.hostname or "").lower()
-    if host not in SNAPCHAT_HOSTS:
-        raise ValueError("رابط المشاركة لم يتحول إلى صفحة Snapchat عامة.")
+    # The public Snapchat Spotlight extractor handles this URL directly.
+    if path.startswith("/spotlight/"):
+        return True
 
-    # yt-dlp's Snapchat Spotlight extractor recognizes /spotlight/<id>.
-    # Public profile video links can be /@name/spotlight/<id>.
-    match = re.search(r"/@[^/]+/spotlight/([A-Za-z0-9_-]+)", parsed.path)
-    if match:
-        parsed = parsed._replace(path="/spotlight/" + match.group(1))
+    # Short share links should be passed unchanged to yt-dlp, which follows
+    # the site's redirect itself. Do not pre-resolve with urllib: Snapchat
+    # currently responds with HTTP 308, which caused the previous failure.
+    if path.startswith("/t/"):
+        return True
 
-    # Old public story share URLs may redirect to the supported Spotlight URL.
-    normalized = urlunparse(parsed)
-    if "/spotlight/" not in parsed.path:
+    # A profile URL (/add/<username>) is not a video permalink.
+    if path.startswith("/add/") or path.rstrip("/") == "/add":
         raise ValueError(
-            "هذا رابط ملف شخصي أو قصة وليس رابط Spotlight لفيديو محدد. "
-            "افتح الفيديو من الحساب العام ثم انسخ رابط الفيديو نفسه."
+            "هذا رابط ملف شخصي وليس رابط فيديو. افتح Spotlight أو القصة العامة "
+            "المطلوبة، ثم اختر مشاركة > نسخ الرابط للفيديو نفسه."
         )
-    return normalized
+
+    # Public story permalinks may be attempted through yt-dlp's generic
+    # webpage extractor, but only if they point to an individual story.
+    if "/story/" in path or "/highlight/" in path:
+        return True
+
+    raise ValueError(
+        "الرابط ليس رابط فيديو Snapchat معروفاً. استخدم رابط Spotlight أو رابط مشاركة لفيديو/قصة عامة محددة."
+    )
 
 
 def download_video(url, output_dir):
@@ -59,11 +58,11 @@ def download_video(url, output_dir):
 
     try:
         if host in SNAPCHAT_HOSTS:
-            url = _resolve_snapchat_url(url)
+            _validate_snapchat_link(url)
 
         os.makedirs(output_dir, exist_ok=True)
         options = {
-            "outtmpl": os.path.join(output_dir, "%(title).80s-%(id)s.%(ext)s"),
+            "outtmpl": os.path.join(output_dir, "%(id)s.%(ext)s"),
             "format": "best[ext=mp4]/best",
             "merge_output_format": "mp4",
             "noplaylist": True,
@@ -71,9 +70,10 @@ def download_video(url, output_dir):
             "no_warnings": True,
             "retries": 3,
             "extractor_retries": 3,
-            "socket_timeout": 30,
+            "fragment_retries": 3,
+            "socket_timeout": 35,
             "http_headers": {
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36",
+                "User-Agent": "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
                 "Referer": "https://www.snapchat.com/",
             },
         }
@@ -89,7 +89,7 @@ def download_video(url, output_dir):
             if not os.path.exists(filename):
                 return json.dumps({
                     "ok": False,
-                    "error": "تم تحليل الرابط لكن لم يُعثر على ملف الفيديو الناتج."
+                    "error": "لم يتم العثور على ملف الفيديو بعد التحليل. قد يكون المحتوى منتهياً أو غير متاح للعامة."
                 }, ensure_ascii=False)
 
             return json.dumps({
@@ -100,9 +100,12 @@ def download_video(url, output_dir):
 
     except Exception as exc:
         detail = str(exc).strip().replace("\\n", " ")
-        if len(detail) > 240:
-            detail = detail[:240] + "..."
-        message = "تعذّر تنزيل فيديو Snapchat. تأكد أن الرابط عام وغير منتهي، ثم جرّب رابط Spotlight المباشر."
+        if len(detail) > 180:
+            detail = detail[:180] + "..."
+        if host in SNAPCHAT_HOSTS:
+            message = "تعذّر تنزيل فيديو Snapchat. تأكد أن الفيديو عام وأن الرابط لفيديو محدد وليس لصفحة الحساب."
+        else:
+            message = "تعذّر تنزيل الفيديو. قد يكون الرابط خاصاً أو محمياً أو غير مدعوم."
         if detail:
             message += " التفاصيل: " + detail
         return json.dumps({"ok": False, "error": message}, ensure_ascii=False)
