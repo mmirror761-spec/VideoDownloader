@@ -29,6 +29,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONObject;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -155,24 +156,7 @@ public class MainActivity extends Activity {
             showStatus("يرجى إدخال رابط صحيح يبدأ بـ http أو https", true);
             return;
         }
-
         downloadWithLocalEngine(link);
-            request.setTitle("تنزيل فيديو");
-            request.setDescription("جارٍ تنزيل الملف...");
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setAllowedOverMetered(true);
-            request.setAllowedOverRoaming(false);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    URLUtil.guessFileName(link, null, "video/mp4"));
-
-            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            if (manager == null) throw new IllegalStateException("Download service unavailable");
-            manager.enqueue(request);
-            showStatus("بدأ التنزيل. تحقق من مجلد Downloads.", false);
-            hideKeyboard();
-        } catch (Exception e) {
-            showStatus("تعذّر بدء التنزيل. تحقق من الرابط وحاول مجدداً.", true);
-        }
     }
 
     private void downloadWithLocalEngine(String link) {
