@@ -21,6 +21,14 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int BG = Color.rgb(9, 13, 22);
@@ -30,6 +38,8 @@ public class MainActivity extends Activity {
     private static final int MUTED = Color.rgb(166, 180, 201);
     private EditText urlInput;
     private TextView status;
+    private static final String API_BASE_URL = "https://YOUR-RENDER-SERVICE.onrender.com";
+    private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -145,6 +155,11 @@ public class MainActivity extends Activity {
             return;
         }
 
+        if (isInstagramUrl(uri)) {
+            extractInstagramAndDownload(link);
+            return;
+        }
+
         try {
             DownloadManager.Request request = new DownloadManager.Request(uri);
             request.setTitle("تنزيل فيديو");
@@ -163,6 +178,86 @@ public class MainActivity extends Activity {
         } catch (Exception e) {
             showStatus("تعذّر بدء التنزيل. تحقق من الرابط وحاول مجدداً.", true);
         }
+    }
+
+    private boolean isInstagramUrl(Uri uri) {
+        String host = uri.getHost();
+        if (host == null) return false;
+        host = host.toLowerCase(java.util.Locale.US);
+        return host.equals("instagram.com") || host.equals("www.instagram.com") ||
+                host.equals("instagr.am") || host.equals("www.instagr.am");
+    }
+
+    private void extractInstagramAndDownload(String link) {
+        if (API_BASE_URL.contains("YOUR-RENDER-SERVICE")) {
+            showStatus("محرك Instagram لم يُنشر بعد. نحتاج إعداد الخادم أولاً.", true);
+            return;
+        }
+        showStatus("جارٍ تحليل رابط Instagram...", false);
+        executor.execute(() -> {
+            HttpURLConnection connection = null;
+            try {
+                URL api = new URL(API_BASE_URL + "/extract");
+                connection = (HttpURLConnection) api.openConnection();
+                connection.setRequestMethod("POST");
+                connection.setConnectTimeout(20000);
+                connection.setReadTimeout(30000);
+                connection.setDoOutput(true);
+                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                JSONObject payload = new JSONObject();
+                payload.put("url", link);
+                try (OutputStream output = connection.getOutputStream()) {
+                    output.write(payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                }
+                int code = connection.getResponseCode();
+                BufferedReader reader = new BufferedReader(new InputStreamReader(
+                        code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream(),
+                        java.nio.charset.StandardCharsets.UTF_8));
+                StringBuilder response = new StringBuilder();
+                String line;
+                while ((line = reader.readLine()) != null) response.append(line);
+                JSONObject result = new JSONObject(response.toString());
+                if (code < 200 || code >= 300) {
+                    String detail = result.optString("detail", "تعذّر تحليل رابط Instagram.");
+                    runOnUiThread(() -> showStatus(detail, true));
+                    return;
+                }
+                String videoUrl = result.optString("url", "");
+                String filename = result.optString("filename", "instagram_video");
+                if (videoUrl.isEmpty()) throw new IllegalStateException("No video URL");
+                runOnUiThread(() -> enqueueVideo(videoUrl, filename));
+            } catch (Exception e) {
+                runOnUiThread(() -> showStatus("فشل الاتصال بمحرك Instagram. تحقق من نشر الخادم والإنترنت.", true));
+            } finally {
+                if (connection != null) connection.disconnect();
+            }
+        });
+    }
+
+    private void enqueueVideo(String videoUrl, String title) {
+        try {
+            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(videoUrl));
+            request.setTitle(title);
+            request.setDescription("جارٍ تنزيل فيديو Instagram...");
+            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+            request.setAllowedOverMetered(true);
+            request.setAllowedOverRoaming(false);
+            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
+                    "instagram_" + System.currentTimeMillis() + ".mp4");
+            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
+            if (manager == null) throw new IllegalStateException("Download service unavailable");
+            manager.enqueue(request);
+            showStatus("تم استخراج الفيديو وبدأ التنزيل.", false);
+            hideKeyboard();
+        } catch (Exception e) {
+            showStatus("تم استخراج الرابط لكن تعذّر بدء التنزيل.", true);
+        }
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        executor.shutdown();
     }
 
     private void readIncomingIntent(Intent intent) {
