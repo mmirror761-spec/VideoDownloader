@@ -1,6 +1,14 @@
 package com.videodownloader;
 
 import android.app.Activity;
+import android.content.ContentValues;
+import android.os.Build;
+import android.provider.MediaStore;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.OutputStream;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
 import android.app.DownloadManager;
 import android.content.ClipData;
 import android.content.ClipboardManager;
@@ -21,12 +29,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import org.json.JSONObject;
-import java.io.BufferedReader;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -38,7 +40,6 @@ public class MainActivity extends Activity {
     private static final int MUTED = Color.rgb(166, 180, 201);
     private EditText urlInput;
     private TextView status;
-    private static final String API_BASE_URL = "https://YOUR-RENDER-SERVICE.onrender.com";
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
 
     @Override
@@ -155,13 +156,7 @@ public class MainActivity extends Activity {
             return;
         }
 
-        if (isInstagramUrl(uri)) {
-            extractInstagramAndDownload(link);
-            return;
-        }
-
-        try {
-            DownloadManager.Request request = new DownloadManager.Request(uri);
+        downloadWithLocalEngine(link);
             request.setTitle("تنزيل فيديو");
             request.setDescription("جارٍ تنزيل الملف...");
             request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
@@ -180,78 +175,74 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isInstagramUrl(Uri uri) {
-        String host = uri.getHost();
-        if (host == null) return false;
-        host = host.toLowerCase(java.util.Locale.US);
-        return host.equals("instagram.com") || host.equals("www.instagram.com") ||
-                host.equals("instagr.am") || host.equals("www.instagr.am");
-    }
-
-    private void extractInstagramAndDownload(String link) {
-        if (API_BASE_URL.contains("YOUR-RENDER-SERVICE")) {
-            showStatus("محرك Instagram لم يُنشر بعد. نحتاج إعداد الخادم أولاً.", true);
-            return;
-        }
-        showStatus("جارٍ تحليل رابط Instagram...", false);
+    private void downloadWithLocalEngine(String link) {
+        showStatus("جارٍ تحليل الرابط والتنزيل على الهاتف...", false);
         executor.execute(() -> {
-            HttpURLConnection connection = null;
             try {
-                URL api = new URL(API_BASE_URL + "/extract");
-                connection = (HttpURLConnection) api.openConnection();
-                connection.setRequestMethod("POST");
-                connection.setConnectTimeout(20000);
-                connection.setReadTimeout(30000);
-                connection.setDoOutput(true);
-                connection.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-                JSONObject payload = new JSONObject();
-                payload.put("url", link);
-                try (OutputStream output = connection.getOutputStream()) {
-                    output.write(payload.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                if (!Python.isStarted()) {
+                    Python.start(new AndroidPlatform(getApplicationContext()));
                 }
-                int code = connection.getResponseCode();
-                BufferedReader reader = new BufferedReader(new InputStreamReader(
-                        code >= 200 && code < 300 ? connection.getInputStream() : connection.getErrorStream(),
-                        java.nio.charset.StandardCharsets.UTF_8));
-                StringBuilder response = new StringBuilder();
-                String line;
-                while ((line = reader.readLine()) != null) response.append(line);
-                JSONObject result = new JSONObject(response.toString());
-                if (code < 200 || code >= 300) {
-                    String detail = result.optString("detail", "تعذّر تحليل رابط Instagram.");
-                    runOnUiThread(() -> showStatus(detail, true));
+                String outputDir = new File(getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS), "temp").getAbsolutePath();
+                String result = Python.getInstance().getModule("downloader")
+                        .callAttr("download_video", link, outputDir).toString();
+                JSONObject json = new JSONObject(result);
+                if (!json.optBoolean("ok")) {
+                    String error = json.optString("error", "تعذّر تنزيل الفيديو.");
+                    runOnUiThread(() -> showStatus(error, true));
                     return;
                 }
-                String videoUrl = result.optString("url", "");
-                String filename = result.optString("filename", "instagram_video");
-                if (videoUrl.isEmpty()) throw new IllegalStateException("No video URL");
-                runOnUiThread(() -> enqueueVideo(videoUrl, filename));
+                File downloaded = new File(json.getString("path"));
+                String title = json.optString("title", "video");
+                runOnUiThread(() -> {
+                    try {
+                        saveToDownloads(downloaded, title);
+                    } catch (Exception e) {
+                        showStatus("تم تنزيل الملف مؤقتاً لكن تعذّر نقله إلى Downloads.", true);
+                    }
+                });
             } catch (Exception e) {
-                runOnUiThread(() -> showStatus("فشل الاتصال بمحرك Instagram. تحقق من نشر الخادم والإنترنت.", true));
-            } finally {
-                if (connection != null) connection.disconnect();
+                runOnUiThread(() -> showStatus("تعذّر تشغيل محرك التنزيل الداخلي. سنراجع سجل البناء.", true));
             }
         });
     }
 
-    private void enqueueVideo(String videoUrl, String title) {
-        try {
-            DownloadManager.Request request = new DownloadManager.Request(Uri.parse(videoUrl));
-            request.setTitle(title);
-            request.setDescription("جارٍ تنزيل فيديو Instagram...");
-            request.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
-            request.setAllowedOverMetered(true);
-            request.setAllowedOverRoaming(false);
-            request.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS,
-                    "instagram_" + System.currentTimeMillis() + ".mp4");
-            DownloadManager manager = (DownloadManager) getSystemService(DOWNLOAD_SERVICE);
-            if (manager == null) throw new IllegalStateException("Download service unavailable");
-            manager.enqueue(request);
-            showStatus("تم استخراج الفيديو وبدأ التنزيل.", false);
-            hideKeyboard();
-        } catch (Exception e) {
-            showStatus("تم استخراج الرابط لكن تعذّر بدء التنزيل.", true);
+    private void saveToDownloads(File source, String title) throws Exception {
+        String safeName = title.replaceAll("[\\\\/:*?\\"<>|]", "_").trim();
+        if (safeName.isEmpty()) safeName = "video";
+        String displayName = safeName + (safeName.toLowerCase().endsWith(".mp4") ? "" : ".mp4");
+
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.MediaColumns.DISPLAY_NAME, displayName);
+        values.put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS);
+            values.put(MediaStore.MediaColumns.IS_PENDING, 1);
         }
+
+        Uri collection = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                : MediaStore.Video.Media.EXTERNAL_CONTENT_URI;
+        Uri destination = getContentResolver().insert(collection, values);
+        if (destination == null) throw new IllegalStateException("Could not create Downloads entry");
+
+        try (FileInputStream input = new FileInputStream(source);
+             OutputStream output = getContentResolver().openOutputStream(destination)) {
+            if (output == null) throw new IllegalStateException("Could not open destination");
+            byte[] buffer = new byte[8192];
+            int count;
+            while ((count = input.read(buffer)) != -1) output.write(buffer, 0, count);
+        } catch (Exception e) {
+            getContentResolver().delete(destination, null, null);
+            throw e;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContentValues done = new ContentValues();
+            done.put(MediaStore.MediaColumns.IS_PENDING, 0);
+            getContentResolver().update(destination, done, null, null);
+        }
+        showStatus("تم حفظ الفيديو في مجلد Downloads.", false);
+        hideKeyboard();
     }
 
     @Override
